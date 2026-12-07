@@ -644,4 +644,80 @@ describe('diff', () => {
       expect(result.toObsidian[0].type).toBe('update');
     });
   });
+
+  describe('Apple Reminders completed-occurrence copy', () => {
+    const series = (overrides: Partial<CommonTask> = {}) => makeCommonTask({
+      uid: 't1', title: 'Backup', priority: 'highest', recurrenceRule: 'FREQ=DAILY',
+      dueDate: '2026-12-05', scheduledDate: '2026-12-05', ...overrides,
+    });
+    const copy = (overrides: Partial<CommonTask> = {}) => makeCommonTask({
+      uid: '', caldavId: 'APPLE-COPY', title: 'Backup', priority: 'highest', status: 'DONE',
+      dueDate: '2026-12-05', scheduledDate: '2026-12-05', completedDate: '2026-12-05', ...overrides,
+    });
+
+    it('deletes the copy on the server instead of creating it, and still completes the series', () => {
+      const bumped = series({ dueDate: '2026-12-06', scheduledDate: '2026-12-06' });
+
+      const result = diff([series()], [bumped, copy()], [series()], 'caldav-wins');
+
+      expect(result.toObsidian).toHaveLength(1);
+      expect(result.toObsidian[0].type).toBe('complete');
+      expect(result.toObsidian[0].task.uid).toBe('t1');
+      expect(result.toCalDAV).toHaveLength(1);
+      expect(result.toCalDAV[0].type).toBe('delete');
+      expect(result.toCalDAV[0].task.caldavId).toBe('APPLE-COPY');
+    });
+
+    it('drops the copy when it arrives before the series moves on', () => {
+      const result = diff([series()], [series(), copy()], [series()], 'caldav-wins');
+
+      expect(result.toObsidian).toHaveLength(0);
+      expect(result.toCalDAV).toHaveLength(1);
+      expect(result.toCalDAV[0].type).toBe('delete');
+      expect(result.toCalDAV[0].task.caldavId).toBe('APPLE-COPY');
+    });
+
+    it.each([
+      ['a different title', { title: 'Something else' }],
+      ['a different due date', { dueDate: '2026-12-04' }],
+      ['a recurrence rule', { recurrenceRule: 'FREQ=DAILY' }],
+      ['an open status', { status: 'TODO' as const, completedDate: null }],
+    ])('creates a server task with %s as usual', (_label, overrides) => {
+      const bumped = series({ dueDate: '2026-12-06', scheduledDate: '2026-12-06' });
+
+      const result = diff([series()], [bumped, copy(overrides)], [series()], 'caldav-wins');
+
+      expect(result.toObsidian.map(c => c.type).sort()).toEqual(['complete', 'create']);
+      expect(result.toCalDAV).toHaveLength(0);
+    });
+
+    it('creates the task as usual when the series jumped past more than one occurrence', () => {
+      const edited = series({ dueDate: '2026-12-09', scheduledDate: '2026-12-09' });
+
+      const result = diff([series()], [edited, copy()], [series()], 'caldav-wins');
+
+      expect(result.toObsidian.find(c => c.type === 'create')).toBeDefined();
+      expect(result.toCalDAV).toHaveLength(0);
+    });
+
+    it('creates the task as usual when the series is already completed', () => {
+      const done = series({ status: 'DONE', completedDate: '2026-12-05' });
+
+      const result = diff([done], [done, copy()], [done], 'caldav-wins');
+
+      expect(result.toObsidian).toHaveLength(1);
+      expect(result.toObsidian[0].type).toBe('create');
+      expect(result.toObsidian[0].task.caldavId).toBe('APPLE-COPY');
+    });
+
+    it('drops only one copy per series', () => {
+      const bumped = series({ dueDate: '2026-12-06', scheduledDate: '2026-12-06' });
+      const second = copy({ caldavId: 'APPLE-COPY-2' });
+
+      const result = diff([series()], [bumped, copy(), second], [series()], 'caldav-wins');
+
+      expect(result.toCalDAV).toHaveLength(1);
+      expect(result.toObsidian.filter(c => c.type === 'create')).toHaveLength(1);
+    });
+  });
 });

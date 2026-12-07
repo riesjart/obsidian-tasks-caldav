@@ -100,7 +100,11 @@ export class CalDAVAdapter {
    */
   async applyChanges(changes: SyncChange[], idMapping: IdMapping, onApplied?: () => void): Promise<void> {
     for (const change of changes) {
-      const caldavUID = this.resolveCaldavUid(change.task.uid, idMapping);
+      // An unmapped server task (e.g. a dropped completed-occurrence copy)
+      // has no vault ID yet, only its server identity.
+      const caldavUID = change.task.uid === '' && change.task.caldavId
+        ? change.task.caldavId
+        : this.resolveCaldavUid(change.task.uid, idMapping);
 
       switch (change.type) {
         case 'create': {

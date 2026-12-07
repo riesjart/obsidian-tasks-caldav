@@ -461,6 +461,41 @@ describe('CalDAVAdapter', () => {
       expect(mockDeleteVTODOByUID).toHaveBeenCalledWith('caldav-del');
     });
 
+    it('deletes an unmapped server task by its caldavId', async () => {
+      const mockDeleteVTODOByUID = jest.fn();
+      const mockClient: CalDAVClient = {
+        connect: jest.fn(),
+        fetchVTODOs: jest.fn(),
+        createVTODO: jest.fn(),
+        updateVTODO: jest.fn(),
+        deleteVTODOByUID: mockDeleteVTODOByUID,
+        fetchVTODOByUID: jest.fn(),
+      };
+      const testAdapter = new CalDAVAdapter(mockClient);
+
+      const task = {
+        uid: '',
+        caldavId: 'APPLE-COPY',
+        title: 'Completed copy',
+        status: 'DONE' as const,
+        dueDate: '2026-12-05',
+        startDate: null,
+        scheduledDate: null,
+        completedDate: '2026-12-05',
+        priority: 'none' as const,
+        tags: [],
+        recurrenceRule: '',
+        body: '',
+      };
+
+      await testAdapter.applyChanges(
+        [{ type: 'delete', task }],
+        emptyIdMapping,
+      );
+
+      expect(mockDeleteVTODOByUID).toHaveBeenCalledWith('APPLE-COPY');
+    });
+
     it('should call update for update changes', async () => {
       const mockFetchVTODOByUID = jest.fn().mockResolvedValue({
         data: buildVTODO('caldav-upd', 'Existing task'),
