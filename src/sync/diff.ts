@@ -1,5 +1,6 @@
 import { CommonTask, Changeset, SyncChange, Conflict, ConflictStrategy, isOpen } from './types';
 import { detectRecurrenceCompletion } from '../caldav/recurrenceDetector';
+import { dropCompletedOccurrenceCopies } from './completedCopies';
 
 /**
  * Compare two CommonTasks for equality across all synced fields.
@@ -153,6 +154,8 @@ export function diff(
       // Deleted on both sides — no-op, just clean baseline
     }
   }
+
+  dropCompletedOccurrenceCopies(toObsidian, toCalDAV, caldavByUid, baseline);
 
   return { toObsidian, toCalDAV, conflicts };
 }

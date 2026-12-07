@@ -1586,6 +1586,76 @@ describe('SyncEngine', () => {
     });
   });
 
+  describe('Apple Reminders completed-occurrence copy (integration)', () => {
+    it('completes the vault task once and deletes the copy on the server', async () => {
+      const baseline: CommonTask = {
+        uid: 'task-001',
+        title: 'Recurring task',
+        status: 'TODO',
+        dueDate: '2026-02-17',
+        startDate: null,
+        scheduledDate: null,
+        completedDate: null,
+        priority: 'none',
+        tags: [],
+        recurrenceRule: 'FREQ=WEEKLY',
+        body: '',
+      };
+
+      const obsTask = makeObsidianTask({
+        description: 'Recurring task',
+        id: 'task-001',
+        tags: [],
+        dueDate: { format: () => '2026-02-17' } as unknown as ObsidianTask['dueDate'],
+        recurrence: { toText: () => 'every week' } as ObsidianTask['recurrence'],
+        originalMarkdown: '- [ ] Recurring task 📅 2026-02-17 🔁 every week 🆔 task-001',
+      });
+
+      // iOS moved the series to its next occurrence and saved a completed copy.
+      const series = makeCalObj('caldav-uid-001', 'Recurring task', [
+        'DUE;VALUE=DATE:20260224',
+        'RRULE:FREQ=WEEKLY',
+      ]);
+      const copy = makeCalObj('APPLE-COPY', 'Recurring task', [
+        'DUE;VALUE=DATE:20260217',
+        'STATUS:COMPLETED',
+        'COMPLETED:20260217T140000Z',
+        'PERCENT-COMPLETE:100',
+      ]);
+
+      mockGetToggleCommand.mockReturnValue(
+        (_line: string, _path: string) =>
+          '- [x] Recurring task 📅 2026-02-17 ✅ 2026-02-17 🆔 task-001\n- [ ] Recurring task 📅 2026-02-24 🔁 every week 🆔 task-002',
+      );
+
+      mockGetAllTasksWithBody.mockResolvedValue(withBody(obsTask));
+      mockFetchVTODOs.mockResolvedValue([series, copy]);
+      mockGetBaseline.mockReturnValue([baseline]);
+      mockGetIdMapping.mockReturnValue({
+        taskIdToCaldavUid: { 'task-001': 'caldav-uid-001' },
+        caldavUidToTaskId: { 'caldav-uid-001': 'task-001' },
+      });
+      mockFindTaskById.mockReturnValue(obsTask);
+
+      const engine = new SyncEngine(new App(), makeCalendarMapping(), makeSettings());
+      await engine.initialize();
+      const result = await engine.sync();
+
+      expect(result.success).toBe(true);
+      expect(result.details.toObsidian.map((c) => c.type)).toEqual(['complete']);
+      expect(mockCreateTask).not.toHaveBeenCalled();
+      expect(mockDeleteVTODOByUID).toHaveBeenCalledTimes(1);
+      expect(mockDeleteVTODOByUID).toHaveBeenCalledWith('APPLE-COPY');
+
+      const savedMapping = (mockSetIdMapping.mock.calls.at(-1) as [IdMapping])[0];
+      expect(savedMapping.caldavUidToTaskId['APPLE-COPY']).toBeUndefined();
+      expect(savedMapping.taskIdToCaldavUid['']).toBeUndefined();
+
+      const persistedBaseline = (mockSetBaseline.mock.calls.at(-1) as [CommonTask[]])[0];
+      expect(persistedBaseline.some((t) => t.uid === '')).toBe(false);
+    });
+  });
+
   describe('recurring completion flow (integration)', () => {
     it('CalDAV completes recurring task → Obsidian toggles → ID remapped', async () => {
       const baseline: CommonTask = {
