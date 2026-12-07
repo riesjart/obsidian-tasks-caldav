@@ -26,6 +26,7 @@ const mockApp = {
 // Mock version of ObsidianTasksPlugin with jest.Mock methods
 interface MockTasksPlugin {
     getTasks: jest.Mock;
+    loadData?: jest.Mock;
 }
 
 // Helper to create mock task
@@ -721,7 +722,7 @@ More content`;
 
     describe('filterByTag', () => {
         function withBody(task: ObsidianTask, body: string = ''): TaskWithBody {
-            return { task, body };
+            return { task, body, tags: task.tags };
         }
 
         it('should filter tasks by sync tag', () => {
@@ -845,6 +846,28 @@ More content`;
             expect(result[0].body).toBe('Note line 1\nNote line 2');
         });
 
+        // #155: obsidian-tasks strips its global filter from task.tags, though it
+        // only reports lines that carry it. With the filter set to the sync tag,
+        // matching on task.tags alone selected nothing and the next sync deleted
+        // every task from the server.
+        it("reports the global filter among the line's tags, so it can be the sync tag", async () => {
+            const task = createMockTask({
+                tags: ['#work'],
+                originalMarkdown: '- [ ] Filtered task #work #sync',
+                taskLocation: { path: 'Tasks.md', _lineNumber: 0 },
+            });
+            mockPlugin.getTasks.mockReturnValue([task]);
+            mockPlugin.loadData = jest.fn().mockResolvedValue({ globalFilter: '#sync' });
+            mockApp.vault.getAbstractFileByPath.mockReturnValue(new MockTFile('Tasks.md'));
+            mockApp.vault.read.mockResolvedValue('- [ ] Filtered task #work #sync\n');
+
+            const inputs = await wrapper.getAllTasksWithBody();
+
+            expect(inputs[0].tags).toEqual(['#work', '#sync']);
+            expect(task.tags).toEqual(['#work']);
+            expect(wrapper.filterByTag(inputs, 'sync')).toEqual(inputs);
+        });
+
         it('should return empty body when task has no indented lines', async () => {
             const task = createMockTask({
                 originalMarkdown: '- [ ] Simple task',
@@ -961,13 +984,41 @@ More content`;
             return new ObsidianTasksWrapper(app as unknown as App);
         }
 
-        const defaults = { format: 'emoji', globalFilter: '' };
+        const defaults = { format: 'emoji', globalFilter: '', statusSymbols: { TODO: ' ', IN_PROGRESS: '/', DONE: 'x', CANCELLED: '-' } };
 
         it('reads format and globalFilter from a single loadData call', async () => {
             const loadData = jest.fn().mockResolvedValue({ taskFormat: 'dataview', globalFilter: '#task' });
             const w = wrapperWith({ loadData });
-            await expect(w.getTasksPluginConfig()).resolves.toEqual({ format: 'dataview', globalFilter: '#task' });
+            await expect(w.getTasksPluginConfig()).resolves.toEqual({ ...defaults, format: 'dataview', globalFilter: '#task' });
             expect(loadData).toHaveBeenCalledTimes(1);
+        });
+
+        it('reads the symbol of the first configured status of each type', async () => {
+            const statusSettings = {
+                coreStatuses: [{ symbol: ' ', type: 'TODO' }, { symbol: 'X', type: 'DONE' }],
+                customStatuses: [
+                    { symbol: '/', type: 'IN_PROGRESS' },
+                    { symbol: '~', type: 'CANCELLED' },
+                    { symbol: '-', type: 'CANCELLED' },
+                ],
+            };
+            const w = wrapperWith({ loadData: jest.fn().mockResolvedValue({ statusSettings }) });
+            await expect(w.getTasksPluginConfig()).resolves.toEqual({
+                ...defaults,
+                statusSymbols: { TODO: ' ', IN_PROGRESS: '/', DONE: 'X', CANCELLED: '~' },
+            });
+        });
+
+        it('writes in progress as todo and cancelled as done when those statuses are not configured', async () => {
+            const statusSettings = {
+                coreStatuses: [{ symbol: ' ', type: 'TODO' }, { symbol: 'x', type: 'DONE' }],
+                customStatuses: [],
+            };
+            const w = wrapperWith({ loadData: jest.fn().mockResolvedValue({ statusSettings }) });
+            await expect(w.getTasksPluginConfig()).resolves.toEqual({
+                ...defaults,
+                statusSymbols: { TODO: ' ', IN_PROGRESS: ' ', DONE: 'x', CANCELLED: 'x' },
+            });
         });
 
         it("maps unrecognised taskFormat values to 'emoji'", async () => {
@@ -977,7 +1028,7 @@ More content`;
 
         it('preserves a globalFilter without # prefix', async () => {
             const w = wrapperWith({ loadData: jest.fn().mockResolvedValue({ globalFilter: 'todo' }) });
-            await expect(w.getTasksPluginConfig()).resolves.toEqual({ format: 'emoji', globalFilter: 'todo' });
+            await expect(w.getTasksPluginConfig()).resolves.toEqual({ ...defaults, globalFilter: 'todo' });
         });
 
         it('returns defaults when both keys are missing', async () => {

@@ -68,7 +68,7 @@ function buildVTODO(uid: string, summary: string, extra: string[] = []): string 
 }
 
 function withBody(...tasks: ObsidianTask[]) {
-  return tasks.map(task => ({ task, body: '' }));
+  return tasks.map(task => ({ task, body: '', tags: task.tags }));
 }
 
 function makeCalObj(uid: string, summary: string, extra: string[] = []): CalendarObject {
@@ -2017,6 +2017,20 @@ describe('SyncEngine', () => {
       expect(result.deleted.toObsidian).toBe(1);
       expect(mockDeleteVTODOByUID).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    [true, 'IN_PROGRESS'],
+    [false, 'TODO'],
+    [undefined, 'TODO'],
+  ] as const)('pulls a server IN-PROCESS task per the calendar status setting (syncAllStatuses: %s)', async (syncAllStatuses, expected) => {
+    mockFetchVTODOs.mockResolvedValue([makeCalObj('caldav-uid-ip', 'Started elsewhere', ['STATUS:IN-PROCESS'])]);
+    const engine = new SyncEngine(new App(), makeCalendarMapping({ syncAllStatuses }), makeSettings());
+    await engine.initialize();
+
+    const result = await engine.sync({ dryRun: true });
+
+    expect(result.details.toObsidian.map(change => change.task.status)).toEqual([expected]);
   });
 
   describe('reopening a completed task', () => {

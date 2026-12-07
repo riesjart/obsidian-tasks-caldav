@@ -1,4 +1,6 @@
 import { App, TFile } from 'obsidian';
+import type { TaskStatus } from '../sync/types';
+import { DEFAULT_STATUS_SYMBOLS, StatusSymbols } from './statusSymbols';
 
 /**
  * Represents a task from obsidian-tasks plugin
@@ -36,9 +38,27 @@ export interface ObsidianTask {
     toString?(): string;
 }
 
+/** The obsidian-tasks persisted settings our writes must follow. */
+export interface TasksPluginConfig {
+    format: 'emoji' | 'dataview';
+    globalFilter: string;
+    statusSymbols: StatusSymbols;
+}
+
+/** The slice of obsidian-tasks' persisted `statusSettings` we read. */
+interface TasksStatusSettings {
+    coreStatuses?: Array<{ symbol: string; type: string }>;
+    customStatuses?: Array<{ symbol: string; type: string }>;
+}
+
 export interface TaskWithBody {
     task: ObsidianTask;
     body: string;
+    /**
+     * The line's tags: task.tags plus obsidian-tasks' global filter, which it
+     * strips from task.tags though every task it reports carries it.
+     */
+    tags: string[];
 }
 
 /**
@@ -350,7 +370,13 @@ export class ObsidianTasksWrapper {
      * Groups tasks by file to avoid re-reading the same file multiple times.
      */
     async getAllTasksWithBody(): Promise<TaskWithBody[]> {
-        return this.loadBodies(this.getAllTasks());
+        const { globalFilter } = await this.getTasksPluginConfig();
+        const inputs = await this.loadBodies(this.getAllTasks());
+        return inputs.map(input => ({ ...input, tags: this.lineTags(input.task, globalFilter) }));
+    }
+
+    private lineTags(task: ObsidianTask, globalFilter: string): string[] {
+        return globalFilter ? [...task.tags, globalFilter] : task.tags;
     }
 
     /**
@@ -373,8 +399,8 @@ export class ObsidianTasksWrapper {
      * Pair tasks with their body text by reading vault files.
      * Groups tasks by file to avoid re-reading the same file multiple times.
      */
-    private async loadBodies(tasks: ObsidianTask[]): Promise<TaskWithBody[]> {
-        const result: TaskWithBody[] = [];
+    private async loadBodies(tasks: ObsidianTask[]): Promise<Array<Omit<TaskWithBody, 'tags'>>> {
+        const result: Array<Omit<TaskWithBody, 'tags'>> = [];
 
         const tasksByFile = new Map<string, ObsidianTask[]>();
         for (const task of tasks) {
@@ -425,19 +451,16 @@ export class ObsidianTasksWrapper {
 
     /**
      * Filter task inputs by sync tag.
-     * Keeps only tasks whose tags include the given sync tag (case-insensitive).
+     * Keeps only tasks whose line carries the given sync tag (case-insensitive).
      * Returns all inputs when syncTag is empty or undefined.
      */
     filterByTag(inputs: TaskWithBody[], syncTag?: string): TaskWithBody[] {
         if (!syncTag || syncTag.trim() === '') return inputs;
 
         const tagLower = syncTag.toLowerCase().replace(/^#/, '');
-        return inputs.filter(({ task }) => {
-            if (!task.tags || task.tags.length === 0) return false;
-            return task.tags.some((tag: string) =>
-                tag.toLowerCase().replace(/^#/, '') === tagLower
-            );
-        });
+        return inputs.filter(({ tags }) =>
+            tags.some(tag => tag.toLowerCase().replace(/^#/, '') === tagLower)
+        );
     }
 
     /**
@@ -488,12 +511,14 @@ export class ObsidianTasksWrapper {
      *   - `globalFilter`: when set, obsidian-tasks only parses lines
      *     containing this tag and strips it from `task.tags`, so we re-add
      *     it on writeback to keep them recognised. '' when unset.
+     *   - `statusSymbols`: the checkbox symbol of the user's first status of
+     *     each type (see `findStatusSymbols`).
      *
      * Missing plugin, missing method, or any read error returns the safe
-     * defaults (`{ format: 'emoji', globalFilter: '' }`).
+     * defaults (emoji, no global filter, DEFAULT_STATUS_SYMBOLS).
      */
-    async getTasksPluginConfig(): Promise<{ format: 'emoji' | 'dataview'; globalFilter: string }> {
-        const defaults = { format: 'emoji' as const, globalFilter: '' };
+    async getTasksPluginConfig(): Promise<TasksPluginConfig> {
+        const defaults: TasksPluginConfig = { format: 'emoji', globalFilter: '', statusSymbols: DEFAULT_STATUS_SYMBOLS };
         const appWithPlugins = this.app as App & {
             plugins: { plugins: Record<string, { loadData?: () => Promise<unknown> }> };
         };
@@ -502,14 +527,40 @@ export class ObsidianTasksWrapper {
             return defaults;
         }
         try {
-            const data = (await tasksPlugin.loadData()) as { taskFormat?: unknown; globalFilter?: unknown } | null;
+            const data = (await tasksPlugin.loadData()) as {
+                taskFormat?: unknown;
+                globalFilter?: unknown;
+                statusSettings?: TasksStatusSettings;
+            } | null;
             return {
                 format: data?.taskFormat === 'dataview' ? 'dataview' : 'emoji',
                 globalFilter: typeof data?.globalFilter === 'string' ? data.globalFilter : '',
+                statusSymbols: this.findStatusSymbols(data?.statusSettings),
             };
         } catch {
             return defaults;
         }
+    }
+
+    /**
+     * obsidian-tasks lets users remap status symbols, so each status is written
+     * with the user's first symbol of that type. Without saved status settings
+     * obsidian-tasks uses its defaults. A status the user has not configured
+     * is written as the closest one they have: in progress as todo,
+     * cancelled as done.
+     */
+    private findStatusSymbols(statusSettings: TasksStatusSettings | undefined): StatusSymbols {
+        if (!statusSettings) return DEFAULT_STATUS_SYMBOLS;
+        const statuses = [...(statusSettings.coreStatuses ?? []), ...(statusSettings.customStatuses ?? [])];
+        const firstOfType = (type: TaskStatus) => statuses.find(status => status.type === type)?.symbol;
+        const todo = firstOfType('TODO') ?? DEFAULT_STATUS_SYMBOLS.TODO;
+        const done = firstOfType('DONE') ?? DEFAULT_STATUS_SYMBOLS.DONE;
+        return {
+            TODO: todo,
+            IN_PROGRESS: firstOfType('IN_PROGRESS') ?? todo,
+            DONE: done,
+            CANCELLED: firstOfType('CANCELLED') ?? done,
+        };
     }
 
 }
